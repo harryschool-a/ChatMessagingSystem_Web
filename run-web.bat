@@ -11,6 +11,5 @@ if errorlevel 1 (
     exit /b 1
 )
 echo [2/2] Starting Messenger Web Chat Server...
-start "" http://localhost:8080
-java -cp out chat.ChatWebServer
+java -cp out chat.ChatWebServer 8080 --open
 pause

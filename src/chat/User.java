@@ -44,10 +44,9 @@ public class User implements Notifiable {
         if (msg == null) {
             return;
         }
-        String notice = String.format("New message from %s at %s: \"%s\" (ID: %s)",
+        String notice = String.format("New message from %s at %s (ID: %s)",
                 msg.getSender().getName(),
                 msg.getFormattedTimestamp(),
-                msg.getDisplayContent(),
                 msg.getMsgId());
         notifications.add(notice);
         if (liveNotificationPrint) {

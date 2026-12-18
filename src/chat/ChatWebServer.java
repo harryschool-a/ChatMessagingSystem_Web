@@ -21,6 +21,7 @@ import java.util.Enumeration;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.Executors;
 
 /**
@@ -32,6 +33,24 @@ public class ChatWebServer {
     private static final int DEFAULT_PORT = 8080;
     private static final Object LOCK = new Object();
     private static final ChatSystem system = new ChatSystem();
+
+    private static final Map<String, String> keys = new HashMap<>();
+    private static long revision;
+
+    private static String issueKey(User user) {
+        String key = UUID.randomUUID().toString();
+        keys.put(user.getUserId(), key);
+        return key;
+    }
+
+    private static boolean authorized(HttpExchange ex, String id) throws IOException {
+        String key = keys.get(id);
+        if (key != null && ("Bearer " + key).equals(ex.getRequestHeaders().getFirst("Authorization"))) {
+            return true;
+        }
+        sendJson(ex, 401, "{\"ok\":false,\"error\":\"Select a user and enter a valid access key.\"}");
+        return false;
+    }
 
     public static void main(String[] args) throws IOException {
         int port = DEFAULT_PORT;
@@ -61,6 +80,13 @@ public class ChatWebServer {
 
         server.setExecutor(Executors.newFixedThreadPool(16));
         server.start();
+        if (Arrays.asList(args).contains("--open")) {
+            try {
+                java.awt.Desktop.getDesktop().browse(java.net.URI.create("http://localhost:" + port));
+            } catch (IOException | UnsupportedOperationException e) {
+                System.out.println("Please open the local browser URL manually.");
+            }
+        }
 
         String lanIp = detectLanIp();
         System.out.println("==========================================================");
@@ -81,6 +107,10 @@ public class ChatWebServer {
             User alice = system.registerUser("Alice");
             User bob = system.registerUser("Bob");
             User charlie = system.registerUser("Charlie");
+
+            for (User user : system.getAllUsers()) {
+                System.out.println(user.getName() + " access key: " + issueKey(user));
+            }
 
             PrivateChat dm = system.createPrivateChat(alice, bob);
             dm.send(bob, "Hey Alice! Ready for the OOP Group 8 live demo?");
@@ -118,9 +148,15 @@ public class ChatWebServer {
         String activeRoomId = q.get("activeRoomId");
 
         synchronized (LOCK) {
+            if (userId != null && !authorized(ex, userId)) return;
             User current = system.getUserById(userId);
-            if (current == null && !system.getAllUsers().isEmpty()) {
-                current = system.getAllUsers().iterator().next();
+            String tag = "\"" + revision + ":" + userId + ":" +
+                    (activeRoomId == null ? "" : java.net.URLEncoder.encode(activeRoomId, StandardCharsets.UTF_8)) + "\"";
+            ex.getResponseHeaders().set("ETag", tag);
+            if (tag.equals(ex.getRequestHeaders().getFirst("If-None-Match"))) {
+                ex.sendResponseHeaders(304, -1);
+                ex.close();
+                return;
             }
 
             StringBuilder sb = new StringBuilder();
@@ -135,7 +171,7 @@ public class ChatWebServer {
                 sb.append("{")
                         .append("\"userId\":").append(js(u.getUserId())).append(",")
                         .append("\"name\":").append(js(u.getName())).append(",")
-                        .append("\"totalUnread\":").append(system.getTotalUnreadCount(u))
+                        .append("\"totalUnread\":").append(u == current ? system.getTotalUnreadCount(u) : 0)
                         .append("}");
             }
             sb.append("],");
@@ -163,6 +199,7 @@ public class ChatWebServer {
                 ChatRoom candidate = system.getRoomById(activeRoomId);
                 if (candidate != null && candidate.isMember(current)) {
                     activeRoom = candidate;
+                    if (activeRoom.getUnreadCount(current) > 0) revision++;
                     activeHistory = activeRoom.viewHistory(current);
                 }
             }
@@ -230,7 +267,8 @@ public class ChatWebServer {
         synchronized (LOCK) {
             try {
                 User u = system.registerUser(name);
-                sendJson(ex, 200, "{\"ok\":true,\"userId\":" + js(u.getUserId())
+                sendChange(ex, "{\"ok\":true,\"userId\":" + js(u.getUserId())
+                        + ",\"key\":" + js(issueKey(u))
                         + ",\"name\":" + js(u.getName()) + "}");
             } catch (IllegalArgumentException e) {
                 sendJson(ex, 400, "{\"ok\":false,\"error\":" + js(e.getMessage()) + "}");
@@ -241,11 +279,12 @@ public class ChatWebServer {
     private static void handleCreatePrivate(HttpExchange ex) throws IOException {
         Map<String, String> body = parseFormBody(ex);
         synchronized (LOCK) {
+            if (!authorized(ex, body.get("userId"))) return;
             User u1 = system.getUserById(body.get("userId"));
             User u2 = system.getUserById(body.get("otherUserId"));
             try {
                 PrivateChat chat = system.createPrivateChat(u1, u2);
-                sendJson(ex, 200, "{\"ok\":true,\"chatId\":" + js(chat.getChatId()) + "}");
+                sendChange(ex, "{\"ok\":true,\"chatId\":" + js(chat.getChatId()) + "}");
             } catch (IllegalArgumentException e) {
                 sendJson(ex, 400, "{\"ok\":false,\"error\":" + js(e.getMessage()) + "}");
             }
@@ -255,6 +294,7 @@ public class ChatWebServer {
     private static void handleCreateGroup(HttpExchange ex) throws IOException {
         Map<String, String> body = parseFormBody(ex);
         synchronized (LOCK) {
+            if (!authorized(ex, body.get("userId"))) return;
             User admin = system.getUserById(body.get("userId"));
             String groupName = body.get("groupName");
             String rawMembers = body.getOrDefault("memberIds", "");
@@ -267,7 +307,7 @@ public class ChatWebServer {
             }
             try {
                 GroupChat group = system.createGroupChat(groupName, admin, members);
-                sendJson(ex, 200, "{\"ok\":true,\"chatId\":" + js(group.getChatId()) + "}");
+                sendChange(ex, "{\"ok\":true,\"chatId\":" + js(group.getChatId()) + "}");
             } catch (IllegalArgumentException e) {
                 sendJson(ex, 400, "{\"ok\":false,\"error\":" + js(e.getMessage()) + "}");
             }
@@ -277,6 +317,7 @@ public class ChatWebServer {
     private static void handleSend(HttpExchange ex) throws IOException {
         Map<String, String> body = parseFormBody(ex);
         synchronized (LOCK) {
+            if (!authorized(ex, body.get("userId"))) return;
             User u = system.getUserById(body.get("userId"));
             ChatRoom room = system.getRoomById(body.get("chatId"));
             if (u == null || room == null) {
@@ -285,7 +326,7 @@ public class ChatWebServer {
             }
             try {
                 room.send(u, body.get("text"));
-                sendJson(ex, 200, "{\"ok\":true}");
+                sendChange(ex, "{\"ok\":true}");
             } catch (IllegalArgumentException e) {
                 sendJson(ex, 400, "{\"ok\":false,\"error\":" + js(e.getMessage()) + "}");
             }
@@ -295,6 +336,7 @@ public class ChatWebServer {
     private static void handleEdit(HttpExchange ex) throws IOException {
         Map<String, String> body = parseFormBody(ex);
         synchronized (LOCK) {
+            if (!authorized(ex, body.get("userId"))) return;
             User u = system.getUserById(body.get("userId"));
             ChatRoom room = system.getRoomById(body.get("chatId"));
             if (u == null || room == null) {
@@ -303,7 +345,7 @@ public class ChatWebServer {
             }
             boolean ok = room.edit(u, body.get("msgId"), body.get("text"));
             if (ok) {
-                sendJson(ex, 200, "{\"ok\":true}");
+                sendChange(ex, "{\"ok\":true}");
             } else {
                 sendJson(ex, 403, "{\"ok\":false,\"error\":\"Edit denied (only the sender can edit a non-deleted message).\"}");
             }
@@ -313,6 +355,7 @@ public class ChatWebServer {
     private static void handleDelete(HttpExchange ex) throws IOException {
         Map<String, String> body = parseFormBody(ex);
         synchronized (LOCK) {
+            if (!authorized(ex, body.get("userId"))) return;
             User u = system.getUserById(body.get("userId"));
             ChatRoom room = system.getRoomById(body.get("chatId"));
             if (u == null || room == null) {
@@ -321,7 +364,7 @@ public class ChatWebServer {
             }
             boolean ok = room.delete(u, body.get("msgId"));
             if (ok) {
-                sendJson(ex, 200, "{\"ok\":true}");
+                sendChange(ex, "{\"ok\":true}");
             } else {
                 sendJson(ex, 403, "{\"ok\":false,\"error\":\"Delete denied by checkDeletePerm().\"}");
             }
@@ -331,6 +374,7 @@ public class ChatWebServer {
     private static void handleSearch(HttpExchange ex) throws IOException {
         Map<String, String> q = parseQuery(ex.getRequestURI().getRawQuery());
         synchronized (LOCK) {
+            if (!authorized(ex, q.get("userId"))) return;
             User u = system.getUserById(q.get("userId"));
             ChatRoom room = system.getRoomById(q.get("chatId"));
             if (u == null || room == null || !room.isMember(u)) {
@@ -351,15 +395,20 @@ public class ChatWebServer {
     private static void handleAddMember(HttpExchange ex) throws IOException {
         Map<String, String> body = parseFormBody(ex);
         synchronized (LOCK) {
+            if (!authorized(ex, body.get("userId"))) return;
             ChatRoom room = system.getRoomById(body.get("chatId"));
             User target = system.getUserById(body.get("targetUserId"));
             if (room == null || target == null) {
                 sendJson(ex, 404, "{\"ok\":false,\"error\":\"Room or user not found.\"}");
                 return;
             }
+            if (!room.isMember(system.getUserById(body.get("userId")))) {
+                sendJson(ex, 403, "{\"ok\":false,\"error\":\"Only members may invite users.\"}");
+                return;
+            }
             boolean ok = room.addMember(target);
             if (ok) {
-                sendJson(ex, 200, "{\"ok\":true}");
+                sendChange(ex, "{\"ok\":true}");
             } else {
                 String reason = (room instanceof PrivateChat)
                         ? "PrivateChat is fixed at 2 users (addMember() returns false)."
@@ -372,6 +421,7 @@ public class ChatWebServer {
     private static void handleRemoveMember(HttpExchange ex) throws IOException {
         Map<String, String> body = parseFormBody(ex);
         synchronized (LOCK) {
+            if (!authorized(ex, body.get("userId"))) return;
             ChatRoom room = system.getRoomById(body.get("chatId"));
             User caller = system.getUserById(body.get("userId"));
             User target = system.getUserById(body.get("targetUserId"));
@@ -381,7 +431,7 @@ public class ChatWebServer {
             }
             boolean ok = ((GroupChat) room).removeMember(caller, target);
             if (ok) {
-                sendJson(ex, 200, "{\"ok\":true}");
+                sendChange(ex, "{\"ok\":true}");
             } else {
                 sendJson(ex, 403, "{\"ok\":false,\"error\":\"Only the GroupChat admin can remove other members.\"}");
             }
@@ -391,11 +441,12 @@ public class ChatWebServer {
     private static void handleClearNotifications(HttpExchange ex) throws IOException {
         Map<String, String> body = parseFormBody(ex);
         synchronized (LOCK) {
+            if (!authorized(ex, body.get("userId"))) return;
             User u = system.getUserById(body.get("userId"));
             if (u != null) {
                 u.clearNotifications();
             }
-            sendJson(ex, 200, "{\"ok\":true}");
+            sendChange(ex, "{\"ok\":true}");
         }
     }
 
@@ -404,7 +455,7 @@ public class ChatWebServer {
                 .append("\"msgId\":").append(js(m.getMsgId())).append(",")
                 .append("\"senderId\":").append(js(m.getSender().getUserId())).append(",")
                 .append("\"senderName\":").append(js(m.getSender().getName())).append(",")
-                .append("\"content\":").append(js(m.getContent())).append(",")
+                .append("\"content\":").append(js(m.isDeleted() ? "" : m.getContent())).append(",")
                 .append("\"displayContent\":").append(js(m.getDisplayContent())).append(",")
                 .append("\"timestamp\":").append(js(m.getFormattedTimestamp())).append(",")
                 .append("\"isEdited\":").append(m.isEdited()).append(",")
@@ -435,6 +486,11 @@ public class ChatWebServer {
             }
         }
         return map;
+    }
+
+    private static void sendChange(HttpExchange ex, String json) throws IOException {
+        revision++;
+        sendJson(ex, 200, json);
     }
 
     private static void sendJson(HttpExchange ex, int status, String json) throws IOException {
