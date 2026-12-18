@@ -15,7 +15,7 @@
 - `src/chat/ChatSystem.java`：使用者與聊天室管理層。
 - `src/chat/ChatWebServer.java`：Java 內建 `HttpServer`（不需安裝任何套件），將所有網頁操作直接導向上述 Java UML 類別。
 - `src/chat/Main.java`：原本的終端機互動與 OOP 自動化驗證程式（依然保留，可用 `java -cp out chat.Main` 執行）。
-- `web/index.html`：Messenger 風格網頁介面（支援即時傳訊、未讀紅點、編輯、軟刪除、搜尋、`Notifiable` 通知收件匣、成員管理多型測試）。
+- `index.html`：Messenger 風格網頁介面（支援即時傳訊、未讀紅點、編輯、軟刪除、搜尋、`Notifiable` 通知收件匣、成員管理多型測試）。
 - `run-web.bat` / `run-web.sh`：一鍵編譯並啟動網頁伺服器。
 
 ## 登入與測試
@@ -25,3 +25,5 @@
 - 群組成員可邀請新成員，只有管理員能移除成員。通知只顯示寄件者、時間與訊息編號。
 - 此版本使用記憶體儲存。重啟後聊天與新帳號會消失，預設帳號的金鑰也會更新。HTTP 未加密，僅供本機或可信任的教學網路使用。
 - 編譯至 out 後，可用 Node.js 18 以上執行 `node test-web.mjs`，測試會在 18089 埠啟動獨立伺服器並於結束時關閉。
+
+GitHub Pages 可從根目錄發布靜態介面。聊天功能需要另行部署 Java 伺服器，並將 /api/ 請求導向該伺服器。
